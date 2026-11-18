@@ -38,4 +38,4 @@ Open `http://<your-laptop-ip>:8000` on your phone (same Wi-Fi).
 
 ## License
 
-MIT - see [LICENSE](LICENSE).
+The project is governed by the MIT license. This section directs users to the LICENSE file for complete details regarding the terms of use.
