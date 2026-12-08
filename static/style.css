@@ -248,13 +248,28 @@ main {
   cursor: pointer;
 }
 
+/* The styled label is the control; the native picker stays focusable for keyboards
+   but is no longer drawn twice ("SHOOT / SELECT PHOTOS" plus "Choose Files"). */
 #file-input {
-  display: block;
-  width: 100%;
-  margin-top: 10px;
-  color: var(--dim);
-  font: inherit;
-  font-size: 12px;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+.window:has(#file-input:focus-visible) .file-label {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+
+.file-label:hover {
+  background: rgba(255, 176, 0, 0.08);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .judging {

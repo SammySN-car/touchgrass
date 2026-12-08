@@ -30,11 +30,15 @@ Built for the **Hacktoberfest 2026 Open-Source AI Challenge: Week 1
 
 ```
 ollama pull gemma3:4b
-pip install fastapi uvicorn pillow
+pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 Open `http://<your-laptop-ip>:8000` on your phone (same Wi-Fi).
+
+To try it without Ollama, set `GRASS_MOCK=1` (scripted quests and verdicts) and `GRASS_VISION=off`.
+
+Tests: `pip install pytest httpx` then `python -m pytest tests`.
 
 ## License
 
