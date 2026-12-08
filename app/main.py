@@ -11,6 +11,7 @@ the service/judge contract; errors map ServiceError -> 409, ValueError -> 422.
 from __future__ import annotations
 
 import threading
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from pathlib import Path
@@ -32,16 +33,11 @@ async def get_conn():
         conn.close()
 
 
-app = FastAPI(title="SYSTEM://GRASS")
-
-
-@app.on_event("startup")
 def _startup() -> None:
     """Ensure schema exists (idempotent) so a deleted/first-run DB self-heals."""
     db.init_db()
 
 
-@app.on_event("startup")
 def _warm_vision_scorer() -> None:
     """Pre-load the CLIP scorer (~600MB) off the request path.
 
@@ -57,6 +53,17 @@ def _warm_vision_scorer() -> None:
             threading.Thread(target=vision.get_scorer, daemon=True).start()
     except Exception:  # noqa: BLE001 - warm-up must never fail startup
         pass
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Replaces the deprecated @app.on_event("startup") hooks.
+    _startup()
+    _warm_vision_scorer()
+    yield
+
+
+app = FastAPI(title="SYSTEM://GRASS", lifespan=lifespan)
 
 
 def _row_to_dict(row) -> dict | None:

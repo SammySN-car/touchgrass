@@ -314,6 +314,10 @@ function renderBufferList() {
       thumbUrls = [];
       listEl.textContent = "";
       countEl.textContent = rows.length + " IN BUFFER";
+      // Nothing to send: keep SUBMIT PENDING off (it stays off while judging, too).
+      const submitBtn = $("submit-pending");
+      const judgingEl = $("judging");
+      if (submitBtn) submitBtn.disabled = rows.length === 0 || !!(judgingEl && !judgingEl.hidden);
       if (rows.length === 0) {
         const empty = document.createElement("div");
         empty.className = "buffer-empty";
