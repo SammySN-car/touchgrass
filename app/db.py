@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS template_usage (
     template_id TEXT PRIMARY KEY,
     times_used INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_verdicts_quest_id ON verdicts(quest_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_quest_id ON evidence(quest_id);
 """
 
 DB_PATH: Path = Path(
