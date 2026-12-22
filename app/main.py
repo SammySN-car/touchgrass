@@ -13,7 +13,6 @@ from __future__ import annotations
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
-
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
@@ -31,11 +30,6 @@ async def get_conn():
         yield conn
     finally:
         conn.close()
-
-
-def _startup() -> None:
-    """Ensure schema exists (idempotent) so a deleted/first-run DB self-heals."""
-    db.init_db()
 
 
 def _warm_vision_scorer() -> None:
@@ -57,18 +51,12 @@ def _warm_vision_scorer() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Replaces the deprecated @app.on_event("startup") hooks.
-    _startup()
+    db.init_db()  # idempotent, so a deleted/first-run DB self-heals
     _warm_vision_scorer()
     yield
 
 
 app = FastAPI(title="SYSTEM://GRASS", lifespan=lifespan)
-
-
-def _row_to_dict(row) -> dict | None:
-    """Plain JSON-ready dict copy of a sqlite3.Row, or None."""
-    return dict(row) if row is not None else None
 
 
 @app.get("/api/state")
@@ -82,7 +70,7 @@ async def read_state(conn=Depends(get_conn)):
             "SELECT * FROM verdicts WHERE quest_id = ? ORDER BY id DESC LIMIT 1",
             (quest["id"],),
         ).fetchone()
-        verdict = _row_to_dict(row)
+        verdict = dict(row) if row is not None else None
     return {
         "player": {
             "xp": st.xp,

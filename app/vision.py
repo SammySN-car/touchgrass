@@ -6,11 +6,11 @@ scoring errors propagate to the caller (the gate layer wraps them).
 """
 from __future__ import annotations
 
+import io
 import logging
 from typing import Callable
 
 from PIL import Image
-import io
 
 log = logging.getLogger(__name__)
 

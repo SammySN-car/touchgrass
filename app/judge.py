@@ -32,7 +32,6 @@ SYSTEM_PROMPT = (
 )
 
 
-
 def _as_aware(ts: str) -> datetime:
     """Parse an ISO-8601 stamp into a timezone-aware datetime.
 
@@ -116,7 +115,6 @@ def narrate(quest: dict, evidence_meta: list[dict], passed: bool) -> tuple[str, 
     if mock_mode():
         return _canned(passed)
     expected = "PASS" if passed else "PENALTY"
-    system = SYSTEM_PROMPT
     user = (
         f'Quest: {quest.get("title", "")}. Verdict is {expected}. '
         f"Evidence count: {len(evidence_meta)}. "
@@ -124,7 +122,7 @@ def narrate(quest: dict, evidence_meta: list[dict], passed: bool) -> tuple[str, 
         'Output JSON: {"verdict": "PASS" or "PENALTY", "line": string}'
     )
     try:
-        result = chat_json(app.ollama_client.DEFAULT_MODEL, system, user)
+        result = chat_json(app.ollama_client.DEFAULT_MODEL, SYSTEM_PROMPT, user)
     except Exception:
         return _canned(passed)
     if not isinstance(result, dict):

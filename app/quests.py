@@ -10,8 +10,8 @@ from __future__ import annotations
 import random
 from datetime import datetime
 
-import app.db as db
 import app.ollama_client as ollama_client
+from app.judge import SYSTEM_PROMPT
 from app.ollama_client import chat_json, mock_mode
 
 TEMPLATES = [
@@ -56,12 +56,6 @@ CANNED_FLAVOR = [
     "The System planned this around your habits. It has studied them.",
 ]
 
-_SYSTEM_PROMPT = (
-    "You are THE SYSTEM: cold, bureaucratic outdoor quest authority. "
-    "Dry humor. Never friendly, never obscene. Output JSON only."
-)
-
-
 def _shape_weight(target_count: int) -> int:
     """Multi-photo 'collect N things' templates (target_count > 1) count double
     so they are issued ~2x less often than single-photo quests. Picking stays
@@ -98,7 +92,7 @@ def gemma_flavor(title: str, objective: str) -> tuple[str, str]:
         'this quest. Output JSON: {"flavor": string}'
     )
     try:
-        result = chat_json(model_used, _SYSTEM_PROMPT, user)
+        result = chat_json(model_used, SYSTEM_PROMPT, user)
         line = result.get("flavor") if isinstance(result, dict) else None
         if isinstance(line, str) and line.strip():
             return line, model_used
@@ -107,7 +101,7 @@ def gemma_flavor(title: str, objective: str) -> tuple[str, str]:
     return random.choice(CANNED_FLAVOR), "canned"
 
 
-def issue_quest_for_day(conn, day: str) -> dict | None:
+def issue_quest_for_day(conn, day: str) -> dict:
     """Issue the quest for ISO ``day`` (YYYY-MM-DD). Idempotent: an existing
     row for that day is returned as-is (no new insert, no flavor regeneration)."""
     existing = conn.execute(
@@ -120,7 +114,7 @@ def issue_quest_for_day(conn, day: str) -> dict | None:
         pick_template(conn)
     )
     issued_at = datetime.now().isoformat(timespec="seconds")
-    flavor, _model_used = gemma_flavor(title, objective)
+    flavor, _ = gemma_flavor(title, objective)
     conn.execute(
         "INSERT INTO quests (day, template_id, title, objective, target_count,"
         " deadline_hour, xp_reward, difficulty, issued_at, flavor)"
@@ -139,5 +133,4 @@ def issue_quest_for_day(conn, day: str) -> dict | None:
         (template_id,),
     )
     conn.commit()
-    row = conn.execute("SELECT * FROM quests WHERE day = ?", (day,)).fetchone()
-    return dict(row) if row is not None else None
+    return dict(conn.execute("SELECT * FROM quests WHERE day = ?", (day,)).fetchone())
