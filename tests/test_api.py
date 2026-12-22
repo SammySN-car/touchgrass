@@ -216,3 +216,73 @@ def test_evidence_rejects_oversized_file(client, monkeypatch):
     quest = client.get("/api/state").json()["quest"]
     r = submit(client, quest["id"], quest["issued_at"])
     assert r.status_code == 413
+
+
+def _concurrently(*requests):
+    """Fire ASGI requests at the app together; return responses in order."""
+    import asyncio
+
+    import httpx
+
+    from app.main import app
+
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as ac:
+            return await asyncio.gather(*(r(ac) for r in requests))
+
+    return asyncio.run(go())
+
+
+def test_slow_narration_does_not_block_other_requests(client, monkeypatch):
+    # narrate() can wait minutes on a hung Ollama; it used to run on the
+    # event loop, freezing /api/health and every page load meanwhile.
+    import time
+
+    import app.judge as judge
+
+    quest = client.get("/api/state").json()["quest"]
+    done = []
+
+    def slow_narrate(*_a, **_k):
+        time.sleep(1.0)
+        return ("slow line", "canned")
+
+    monkeypatch.setattr(judge, "narrate", slow_narrate)
+
+    async def post(ac):
+        r = await ac.post(
+            "/api/evidence",
+            data={"quest_id": str(quest["id"]), "captured_at": quest["issued_at"]},
+            files=[("files", ("p.jpg", tiny_jpeg(), "image/jpeg"))],
+        )
+        done.append("evidence")
+        return r
+
+    async def health(ac):
+        import asyncio
+
+        await asyncio.sleep(0.2)  # let the submit start first
+        r = await ac.get("/api/health")
+        done.append("health")
+        return r
+
+    ev, h = _concurrently(post, health)
+    assert ev.status_code == 200 and h.status_code == 200
+    assert done == ["health", "evidence"]
+
+
+def test_concurrent_double_submit_judges_once(client):
+    quest = client.get("/api/state").json()["quest"]
+
+    def post(ac):
+        return ac.post(
+            "/api/evidence",
+            data={"quest_id": str(quest["id"]), "captured_at": quest["issued_at"]},
+            files=[("files", ("p.jpg", tiny_jpeg(), "image/jpeg"))],
+        )
+
+    codes = sorted(r.status_code for r in _concurrently(post, post))
+    assert codes == [200, 409]
+    stats = client.get("/api/stats").json()
+    assert stats["judged"] == 1
