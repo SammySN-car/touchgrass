@@ -40,6 +40,18 @@ To try it without Ollama, set `GRASS_MOCK=1` (scripted quests and verdicts) and 
 
 Tests: `pip install pytest httpx` then `python -m pytest tests`.
 
+## API
+
+- `GET /api/state` - today's quest, player, latest verdict
+- `POST /api/evidence` - multipart `quest_id`, `captured_at` (ISO-8601), `files`
+- `GET /api/log?limit=50&offset=0&passed=true|false` - verdict history (`limit` 1-200), with `total`
+- `GET /api/stats` - lifetime pass/fail/ignored counts, best streak, XP to next rank
+- `GET /api/quests/{id}` - one quest with its verdict and evidence count (404 if unknown)
+- `GET /api/health` - Ollama reachability and mode
+
+Upload limits: `GRASS_MAX_FILES` (default 20 per submission) and
+`GRASS_MAX_UPLOAD_MB` (default 25 per file); over the limit returns 413.
+
 ## License
 
 The project is governed by the MIT license. This section directs users to the LICENSE file for complete details regarding the terms of use.
