@@ -46,8 +46,40 @@ def save_state(conn, st: state.PlayerState) -> None:
     )
 
 
-def _events_json(events: list[state.Event]) -> str:
-    return json.dumps([{"kind": e.kind, "detail": e.detail} for e in events])
+def _events_list(events: list[state.Event]) -> list[dict]:
+    return [{"kind": e.kind, "detail": e.detail} for e in events]
+
+
+def _insert_verdict(
+    conn,
+    quest_id: int,
+    passed: bool,
+    xp_delta: int,
+    before: state.PlayerState,
+    after: state.PlayerState,
+    line: str,
+    flavor: str,
+    model_used: str,
+    events: list[state.Event],
+) -> None:
+    conn.execute(
+        "INSERT INTO verdicts (quest_id, passed, xp_delta, rank_before,"
+        " rank_after, streak_after, line, flavor, model_used, events_json,"
+        " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            quest_id,
+            int(passed),
+            xp_delta,
+            state.RANKS[before.rank_index],
+            state.RANKS[after.rank_index],
+            after.streak,
+            line,
+            flavor,
+            model_used,
+            json.dumps(_events_list(events)),
+            datetime.now().isoformat(timespec="seconds"),
+        ),
+    )
 
 
 def get_or_issue_today(conn, day: str) -> dict:
@@ -69,23 +101,9 @@ def get_or_issue_today(conn, day: str) -> dict:
                 old = load_state(conn)
                 st2, events = state.apply_ignore(old)
                 save_state(conn, st2)
-                conn.execute(
-                    "INSERT INTO verdicts (quest_id, passed, xp_delta, rank_before,"
-                    " rank_after, streak_after, line, flavor, model_used, events_json,"
-                    " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        yrow["id"],
-                        0,
-                        0,
-                        state.RANKS[old.rank_index],
-                        state.RANKS[st2.rank_index],
-                        st2.streak,
-                        "No evidence. The System noted this.",
-                        "",
-                        "rules",
-                        _events_json(events),
-                        datetime.now().isoformat(timespec="seconds"),
-                    ),
+                _insert_verdict(
+                    conn, yrow["id"], False, 0, old, st2,
+                    "No evidence. The System noted this.", "", "rules", events,
                 )
                 conn.commit()
     return quests.issue_quest_for_day(conn, day)
@@ -109,6 +127,7 @@ def submit_evidence(
             raise ServiceError("already adjudicated")
         EVIDENCE_DIR.mkdir(exist_ok=True)
         meta: list[dict] = []
+        jpgs: list[bytes] = []
         for i, (blob, cap) in enumerate(zip(files, captured_ats)):
             jpg = images.compress_jpeg(blob)
             path = EVIDENCE_DIR / f"{quest_id:04d}_{i:02d}.jpg"
@@ -124,6 +143,7 @@ def submit_evidence(
                 ),
             )
             meta.append({"captured_at": cap, "size": len(jpg)})
+            jpgs.append(jpg)
         verdict = judge.rules_verdict(
             meta, quest["target_count"], quest["issued_at"], quest["deadline_hour"]
         )
@@ -132,7 +152,6 @@ def submit_evidence(
             from app import vision
             scorer = vision.get_scorer()
             if scorer is not None:
-                jpgs = [p.read_bytes() for p in sorted(EVIDENCE_DIR.glob(f"{quest_id:04d}_*.jpg"))]
                 v_passed, v_reason = judge.vision_gate(quest, jpgs, scorer)
                 if not v_passed:
                     passed = False
@@ -151,23 +170,9 @@ def submit_evidence(
             st2, events = state.apply_fail(st)
         xp_delta = st2.xp - st.xp
         save_state(conn, st2)
-        conn.execute(
-            "INSERT INTO verdicts (quest_id, passed, xp_delta, rank_before,"
-            " rank_after, streak_after, line, flavor, model_used, events_json,"
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                quest_id,
-                int(passed),
-                xp_delta,
-                state.RANKS[st.rank_index],
-                state.RANKS[st2.rank_index],
-                st2.streak,
-                line,
-                quest.get("flavor", ""),
-                model_used,
-                _events_json(events),
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+        _insert_verdict(
+            conn, quest_id, passed, xp_delta, st, st2,
+            line, quest.get("flavor", ""), model_used, events,
         )
         conn.commit()
     except Exception:
@@ -181,7 +186,7 @@ def submit_evidence(
         "rank_before": state.RANKS[st.rank_index],
         "rank_after": state.RANKS[st2.rank_index],
         "streak": st2.streak,
-        "events": [{"kind": e.kind, "detail": e.detail} for e in events],
+        "events": _events_list(events),
         "flavor": quest.get("flavor", ""),
     }
 
