@@ -110,7 +110,11 @@ def get_or_issue_today(conn, day: str) -> dict:
 
 
 def submit_evidence(
-    conn, quest_id: int, files: list[bytes], captured_ats: list[str]
+    conn,
+    quest_id: int,
+    files: list[bytes],
+    captured_ats: list[str],
+    now: datetime | None = None,
 ) -> dict:
     """Adjudicate a submission atomically: one commit at the end, rollback on
     any error. ``ValueError`` from ``images.compress_jpeg`` propagates (the
@@ -145,7 +149,8 @@ def submit_evidence(
             meta.append({"captured_at": cap, "size": len(jpg)})
             jpgs.append(jpg)
         verdict = judge.rules_verdict(
-            meta, quest["target_count"], quest["issued_at"], quest["deadline_hour"]
+            meta, quest["target_count"], quest["issued_at"], quest["deadline_hour"],
+            now=now,
         )
         passed = bool(verdict["passed"])
         if passed and judge.vision_enabled():

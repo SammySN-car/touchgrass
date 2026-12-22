@@ -45,6 +45,12 @@ def _as_aware(ts: str) -> datetime:
     return dt
 
 
+def _deadline(issued_at: str, deadline_hour: int) -> datetime:
+    """Last moment a quest is accepted: HH:59:59 local on the day it was issued."""
+    issued = _as_aware(issued_at).astimezone()
+    return issued.replace(hour=deadline_hour, minute=59, second=59, microsecond=0)
+
+
 def vision_enabled() -> bool:
     """True unless GRASS_VISION=off or GRASS_MOCK=1 (mock skips the gate)."""
     if os.environ.get("GRASS_MOCK") == "1":
@@ -97,7 +103,7 @@ def rules_verdict(
     if any(_as_aware(meta["captured_at"]) < _as_aware(issued_at)
            for meta in evidence_meta):
         return {"passed": False, "reason": "stale capture"}
-    if now.hour > deadline_hour:
+    if _as_aware(now.isoformat()) > _deadline(issued_at, deadline_hour):
         return {"passed": False, "reason": "deadline exceeded"}
     if any(meta["size"] < 3000 for meta in evidence_meta):
         return {"passed": False, "reason": "evidence too small to be sincere"}
