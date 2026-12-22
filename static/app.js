@@ -92,11 +92,6 @@ async function savePending(files, questId) {
   renderBufferList();
 }
 
-async function getPending(questId) {
-  const rows = await readAllRows();
-  return rows.filter((row) => row.quest_id === questId);
-}
-
 async function clearPending(ids) {
   const list = Array.isArray(ids) ? ids : [];
   if (list.length > 0) {
