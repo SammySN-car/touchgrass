@@ -141,6 +141,37 @@ async function fetchState() {
   return res.json();
 }
 
+// How flushPending should treat the server's answer to a buffered batch.
+//   "accepted": judged now; drop the rows and show the verdict.
+//   "judged":   409, already adjudicated; drop the rows and show the stored verdict.
+//   "rejected": any other 4xx (413 too many/too large, 422 undecodable/empty):
+//               re-sending the same bytes can never succeed, so drop the rows
+//               and tell the player to recapture instead of retrying forever.
+//   "retry":    5xx or anything else; keep the rows for the next flush.
+function classifyUploadResponse(status) {
+  if (status >= 200 && status < 300) return "accepted";
+  if (status === 409) return "judged";
+  if (status >= 400 && status < 500) return "rejected";
+  return "retry";
+}
+
+function setEvidenceStatus(text) {
+  const el = $("evidence-status");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
+}
+
+async function rejectionDetail(res) {
+  try {
+    const body = await res.json();
+    if (body && typeof body.detail === "string") return body.detail;
+  } catch (err) {
+    // fall through to the status code
+  }
+  return "HTTP " + res.status;
+}
+
 async function flushPending() {
   if (flushInFlight) return;
   flushInFlight = true;
@@ -151,72 +182,75 @@ async function flushPending() {
       return;
     }
     setJudging(true);
-    const groups = new Map();
-    for (const row of rows) {
-      const key = row.quest_id;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
+    setEvidenceStatus("");
+    let state;
+    try {
+      state = await fetchState();
+    } catch (err) {
+      return;
     }
-    for (const [questId, group] of groups) {
-      let state;
+    const currentId = state.quest ? state.quest.id : null;
+    // Photos buffered for an earlier day's quest can never be accepted (that
+    // quest is closed), so drop them rather than pinning the badge forever.
+    const staleIds = rows.filter((row) => row.quest_id !== currentId).map((row) => row.id);
+    if (staleIds.length > 0) {
+      await clearPending(staleIds);
+      setEvidenceStatus(staleIds.length + " PHOTO(S) FROM A CLOSED QUEST DISCARDED");
+    }
+    const group = rows.filter((row) => row.quest_id === currentId);
+    if (currentId === null || group.length === 0) return;
+
+    const fd = new FormData();
+    fd.append("quest_id", String(currentId));
+    let newest = group[0].captured_at;
+    for (const row of group) {
+      if (row.captured_at > newest) newest = row.captured_at;
+    }
+    fd.append("captured_at", newest);
+    for (const row of group) {
+      fd.append("files", row.blob, "photo.jpg");
+    }
+    let res;
+    try {
+      res = await fetch(EVIDENCE_URL, { method: "POST", body: fd });
+    } catch (err) {
+      return;
+    }
+    const ids = group.map((row) => row.id);
+    const outcome = classifyUploadResponse(res.status);
+    if (outcome === "accepted") {
+      let verdict = null;
       try {
-        state = await fetchState();
+        verdict = await res.json();
       } catch (err) {
-        return;
+        verdict = null;
       }
-      const currentId = state.quest ? state.quest.id : null;
-      if (currentId === null || questId !== currentId) continue;
-      const fd = new FormData();
-      fd.append("quest_id", String(questId));
-      let newest = group[0].captured_at;
-      for (const row of group) {
-        if (row.captured_at > newest) newest = row.captured_at;
-      }
-      fd.append("captured_at", newest);
-      for (const row of group) {
-        fd.append("files", row.blob, "photo.jpg");
-      }
-      let res;
-      try {
-        res = await fetch(EVIDENCE_URL, { method: "POST", body: fd });
-      } catch (err) {
-        return;
-      }
-      const ids = group.map((row) => row.id);
-      if (res.ok) {
-        let verdict = null;
+      await clearPending(ids);
+      if (!verdict) {
         try {
-          verdict = await res.json();
+          verdict = (await fetchState()).verdict;
         } catch (err) {
           verdict = null;
         }
-        await clearPending(ids);
-        if (!verdict) {
-          try {
-            const fresh = await fetchState();
-            verdict = fresh.verdict;
-          } catch (err) {
-            verdict = null;
-          }
-        }
-        showVerdict(verdict, false);
-        loadState();
-        return;
       }
-      if (res.status === 409) {
-        await clearPending(ids);
-        let existing = null;
-        try {
-          const fresh = await fetchState();
-          existing = fresh.verdict;
-        } catch (err) {
-          existing = null;
-        }
-        showVerdict(existing, true);
-        loadState();
-        return;
+      showVerdict(verdict, false);
+      loadState();
+    } else if (outcome === "judged") {
+      await clearPending(ids);
+      let existing = null;
+      try {
+        existing = (await fetchState()).verdict;
+      } catch (err) {
+        existing = null;
       }
-      return;
+      showVerdict(existing, true);
+      loadState();
+    } else if (outcome === "rejected") {
+      const detail = await rejectionDetail(res);
+      await clearPending(ids);
+      setEvidenceStatus("REJECTED: " + detail.toUpperCase() + " - CAPTURE AGAIN");
+    } else {
+      setEvidenceStatus("THE SYSTEM IS UNAVAILABLE (HTTP " + res.status + ") - PHOTOS KEPT");
     }
   } catch (err) {
     return;
@@ -495,6 +529,7 @@ function wire() {
       }
       return;
     }
+    setEvidenceStatus("");
     savePending(files, currentQuestId).catch(() => {});
     event.target.value = "";
   });
@@ -515,4 +550,9 @@ async function init() {
   await flushPending();
 }
 
-init();
+// Node (tests) loads this file without a DOM; only boot in a browser.
+if (typeof document !== "undefined") {
+  init();
+} else if (typeof module !== "undefined") {
+  module.exports = { classifyUploadResponse };
+}
