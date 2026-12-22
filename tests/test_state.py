@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date
 
 from app.state import (PlayerState, apply_fail, apply_ignore, apply_pass,
                        derived_rank_index, streak_bonus)

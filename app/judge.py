@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import app.ollama_client
 from app.ollama_client import chat_json, mock_mode
