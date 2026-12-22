@@ -95,3 +95,16 @@ def test_init_db_is_idempotent(grass_db):
         conn.close()
     assert player_count == 1
     assert quest_count == 1
+
+
+def test_init_db_creates_quest_id_indexes(grass_db):
+    db.init_db()
+    conn = db.connect()
+    try:
+        names = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+        }
+    finally:
+        conn.close()
+    assert {"idx_verdicts_quest_id", "idx_evidence_quest_id"} <= names

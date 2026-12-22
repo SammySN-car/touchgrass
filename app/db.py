@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS template_usage (
     template_id TEXT PRIMARY KEY,
     times_used INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_verdicts_quest_id ON verdicts(quest_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_quest_id ON evidence(quest_id);
 """
 
 DB_PATH: Path = Path(
@@ -72,7 +74,7 @@ def _active_db_path() -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    """Establishes a connection to the database using the path provided by _active_db_path(). It configures the connection to use sqlite3.Row as its row factory. The resulting sqlite3.Connection object is then returned."""
+    """Open the active database with ``sqlite3.Row`` rows."""
     conn = sqlite3.connect(_active_db_path())
     conn.row_factory = sqlite3.Row
     return conn

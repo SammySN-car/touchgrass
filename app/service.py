@@ -10,7 +10,7 @@ import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from app import db, state, quests, judge, images
+from app import state, quests, judge, images
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +46,40 @@ def save_state(conn, st: state.PlayerState) -> None:
     )
 
 
-def _events_json(events: list[state.Event]) -> str:
-    return json.dumps([{"kind": e.kind, "detail": e.detail} for e in events])
+def _events_list(events: list[state.Event]) -> list[dict]:
+    return [{"kind": e.kind, "detail": e.detail} for e in events]
+
+
+def _insert_verdict(
+    conn,
+    quest_id: int,
+    passed: bool,
+    xp_delta: int,
+    before: state.PlayerState,
+    after: state.PlayerState,
+    line: str,
+    flavor: str,
+    model_used: str,
+    events: list[state.Event],
+) -> None:
+    conn.execute(
+        "INSERT INTO verdicts (quest_id, passed, xp_delta, rank_before,"
+        " rank_after, streak_after, line, flavor, model_used, events_json,"
+        " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            quest_id,
+            int(passed),
+            xp_delta,
+            state.RANKS[before.rank_index],
+            state.RANKS[after.rank_index],
+            after.streak,
+            line,
+            flavor,
+            model_used,
+            json.dumps(_events_list(events)),
+            datetime.now().isoformat(timespec="seconds"),
+        ),
+    )
 
 
 def get_or_issue_today(conn, day: str) -> dict:
@@ -69,30 +101,20 @@ def get_or_issue_today(conn, day: str) -> dict:
                 old = load_state(conn)
                 st2, events = state.apply_ignore(old)
                 save_state(conn, st2)
-                conn.execute(
-                    "INSERT INTO verdicts (quest_id, passed, xp_delta, rank_before,"
-                    " rank_after, streak_after, line, flavor, model_used, events_json,"
-                    " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        yrow["id"],
-                        0,
-                        0,
-                        state.RANKS[old.rank_index],
-                        state.RANKS[st2.rank_index],
-                        st2.streak,
-                        "No evidence. The System noted this.",
-                        "",
-                        "rules",
-                        _events_json(events),
-                        datetime.now().isoformat(timespec="seconds"),
-                    ),
+                _insert_verdict(
+                    conn, yrow["id"], False, 0, old, st2,
+                    "No evidence. The System noted this.", "", "rules", events,
                 )
                 conn.commit()
     return quests.issue_quest_for_day(conn, day)
 
 
 def submit_evidence(
-    conn, quest_id: int, files: list[bytes], captured_ats: list[str]
+    conn,
+    quest_id: int,
+    files: list[bytes],
+    captured_ats: list[str],
+    now: datetime | None = None,
 ) -> dict:
     """Adjudicate a submission atomically: one commit at the end, rollback on
     any error. ``ValueError`` from ``images.compress_jpeg`` propagates (the
@@ -109,7 +131,8 @@ def submit_evidence(
             raise ServiceError("already adjudicated")
         EVIDENCE_DIR.mkdir(exist_ok=True)
         meta: list[dict] = []
-        for i, (blob, cap) in enumerate(zip(files, captured_ats)):
+        jpgs: list[bytes] = []
+        for i, (blob, cap) in enumerate(zip(files, captured_ats, strict=True)):
             jpg = images.compress_jpeg(blob)
             path = EVIDENCE_DIR / f"{quest_id:04d}_{i:02d}.jpg"
             path.write_bytes(jpg)
@@ -124,15 +147,16 @@ def submit_evidence(
                 ),
             )
             meta.append({"captured_at": cap, "size": len(jpg)})
+            jpgs.append(jpg)
         verdict = judge.rules_verdict(
-            meta, quest["target_count"], quest["issued_at"], quest["deadline_hour"]
+            meta, quest["target_count"], quest["issued_at"], quest["deadline_hour"],
+            now=now,
         )
         passed = bool(verdict["passed"])
         if passed and judge.vision_enabled():
             from app import vision
             scorer = vision.get_scorer()
             if scorer is not None:
-                jpgs = [p.read_bytes() for p in sorted(EVIDENCE_DIR.glob(f"{quest_id:04d}_*.jpg"))]
                 v_passed, v_reason = judge.vision_gate(quest, jpgs, scorer)
                 if not v_passed:
                     passed = False
@@ -151,23 +175,9 @@ def submit_evidence(
             st2, events = state.apply_fail(st)
         xp_delta = st2.xp - st.xp
         save_state(conn, st2)
-        conn.execute(
-            "INSERT INTO verdicts (quest_id, passed, xp_delta, rank_before,"
-            " rank_after, streak_after, line, flavor, model_used, events_json,"
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                quest_id,
-                int(passed),
-                xp_delta,
-                state.RANKS[st.rank_index],
-                state.RANKS[st2.rank_index],
-                st2.streak,
-                line,
-                quest.get("flavor", ""),
-                model_used,
-                _events_json(events),
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+        _insert_verdict(
+            conn, quest_id, passed, xp_delta, st, st2,
+            line, quest.get("flavor", ""), model_used, events,
         )
         conn.commit()
     except Exception:
@@ -181,17 +191,84 @@ def submit_evidence(
         "rank_before": state.RANKS[st.rank_index],
         "rank_after": state.RANKS[st2.rank_index],
         "streak": st2.streak,
-        "events": [{"kind": e.kind, "detail": e.detail} for e in events],
+        "events": _events_list(events),
         "flavor": quest.get("flavor", ""),
     }
 
 
-def get_log(conn) -> list[dict]:
-    """Newest-first verdict history, capped at 50 entries."""
+def _log_filter(passed: bool | None) -> tuple[str, tuple]:
+    if passed is None:
+        return "", ()
+    return " WHERE v.passed = ?", (int(passed),)
+
+
+def get_log(
+    conn, limit: int = 50, offset: int = 0, passed: bool | None = None
+) -> list[dict]:
+    """Newest-first verdict history; ``passed`` filters to PASS or FAIL rows."""
+    where, args = _log_filter(passed)
     rows = conn.execute(
         "SELECT q.day AS quest_day, q.title, v.passed, v.xp_delta, v.line,"
         " v.model_used, v.created_at"
         " FROM verdicts v JOIN quests q ON q.id = v.quest_id"
-        " ORDER BY v.id DESC LIMIT 50"
+        f"{where} ORDER BY v.id DESC LIMIT ? OFFSET ?",
+        (*args, limit, offset),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def count_log(conn, passed: bool | None = None) -> int:
+    where, args = _log_filter(passed)
+    return conn.execute(
+        f"SELECT COUNT(*) FROM verdicts v{where}", args
+    ).fetchone()[0]
+
+
+def get_stats(conn) -> dict:
+    """Lifetime totals plus progress toward the next rank."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS judged,"
+        " COALESCE(SUM(passed = 1), 0) AS passed,"
+        " COALESCE(SUM(passed = 0 AND model_used = 'rules'), 0) AS ignored,"
+        " COALESCE(MAX(streak_after), 0) AS best_streak"
+        " FROM verdicts"
+    ).fetchone()
+    st = load_state(conn)
+    judged, passed = row["judged"], row["passed"]
+    next_idx = st.rank_index + 1
+    has_next = next_idx < len(state.RANKS)
+    return {
+        "quests_issued": conn.execute("SELECT COUNT(*) FROM quests").fetchone()[0],
+        "judged": judged,
+        "passed": passed,
+        "failed": judged - passed - row["ignored"],
+        "ignored": row["ignored"],
+        "pass_rate": round(passed / judged, 3) if judged else None,
+        "best_streak": row["best_streak"],
+        "current_streak": st.streak,
+        "xp": st.xp,
+        "rank": st.rank,
+        "next_rank": state.RANKS[next_idx] if has_next else None,
+        "xp_to_next_rank": (
+            max(0, state.THRESHOLDS[next_idx] - st.xp) if has_next else None
+        ),
+    }
+
+
+def get_quest(conn, quest_id: int) -> dict:
+    """One quest with its verdict (or None) and evidence count."""
+    row = conn.execute("SELECT * FROM quests WHERE id = ?", (quest_id,)).fetchone()
+    if row is None:
+        raise LookupError("quest not found")
+    verdict = conn.execute(
+        "SELECT * FROM verdicts WHERE quest_id = ? ORDER BY id DESC LIMIT 1",
+        (quest_id,),
+    ).fetchone()
+    evidence_count = conn.execute(
+        "SELECT COUNT(*) FROM evidence WHERE quest_id = ?", (quest_id,)
+    ).fetchone()[0]
+    return {
+        "quest": dict(row),
+        "verdict": dict(verdict) if verdict is not None else None,
+        "evidence_count": evidence_count,
+    }

@@ -73,3 +73,28 @@ def test_load_failure_is_memoized(monkeypatch):
     assert vision.get_scorer() is None
     assert calls["n"] == 1  # second call hit the failure sentinel, not the loader
     vision._SCORER_CACHE.clear()
+
+
+def test_concurrent_get_scorer_loads_once(monkeypatch):
+    # Warm-up thread + first submit racing used to load CLIP twice.
+    import threading
+    import time
+
+    calls = []
+
+    def slow_load():
+        calls.append(1)
+        time.sleep(0.2)
+        return lambda text, images: [1.0]
+
+    monkeypatch.setattr(vision, "_load_scorer_impl", slow_load, raising=False)
+    vision._SCORER_CACHE.clear()
+    try:
+        threads = [threading.Thread(target=vision.get_scorer) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(calls) == 1
+    finally:
+        vision._SCORER_CACHE.clear()

@@ -117,3 +117,172 @@ def test_health_mock(client):
     assert r.json() == {
         "ollama": False, "mock": True, "model": ollama_client.DEFAULT_MODEL,
     }
+
+
+def test_log_pagination_and_filter(client):
+    for day in ("2026-01-01", "2026-01-02", "2026-01-03"):
+        conn = db.connect()
+        try:
+            service.get_or_issue_today(conn, day)
+        finally:
+            conn.close()
+    # Days 1 and 2 were never judged, so issuing day 3 recorded one ignore verdict
+    # for day 2 and day 2's issuance recorded one for day 1.
+    body = client.get("/api/log", params={"limit": 1}).json()
+    assert body["total"] == 2
+    assert body["limit"] == 1 and body["offset"] == 0
+    assert len(body["entries"]) == 1
+    assert body["entries"][0]["quest_day"] == "2026-01-02"
+    page2 = client.get("/api/log", params={"limit": 1, "offset": 1}).json()
+    assert page2["entries"][0]["quest_day"] == "2026-01-01"
+    assert client.get("/api/log", params={"passed": "true"}).json()["total"] == 0
+    assert client.get("/api/log", params={"passed": "false"}).json()["total"] == 2
+
+
+def test_log_rejects_bad_paging(client):
+    assert client.get("/api/log", params={"limit": 0}).status_code == 422
+    assert client.get("/api/log", params={"limit": 500}).status_code == 422
+    assert client.get("/api/log", params={"offset": -1}).status_code == 422
+
+
+def test_stats_fresh_player(client):
+    body = client.get("/api/stats").json()
+    assert body["judged"] == 0
+    assert body["pass_rate"] is None
+    assert body["rank"] == "F"
+    assert body["next_rank"] == "E"
+    assert body["xp_to_next_rank"] == 100
+
+
+def test_stats_counts_verdicts(client):
+    quest = client.get("/api/state").json()["quest"]
+    payload = submit(client, quest["id"], quest["issued_at"]).json()
+    body = client.get("/api/stats").json()
+    assert body["quests_issued"] == 1
+    assert body["judged"] == 1
+    assert body["passed"] + body["failed"] == 1
+    assert body["passed"] == int(payload["passed"])
+    assert body["ignored"] == 0
+
+
+def test_quest_detail(client):
+    quest = client.get("/api/state").json()["quest"]
+    body = client.get(f"/api/quests/{quest['id']}").json()
+    assert body["quest"]["id"] == quest["id"]
+    assert body["verdict"] is None
+    assert body["evidence_count"] == 0
+    submit(client, quest["id"], quest["issued_at"])
+    body = client.get(f"/api/quests/{quest['id']}").json()
+    assert body["verdict"] is not None
+    assert body["evidence_count"] == 1
+
+
+def test_quest_detail_404(client):
+    r = client.get("/api/quests/9999")
+    assert r.status_code == 404
+    assert r.json()["detail"] == "quest not found"
+
+
+def test_evidence_rejects_bad_captured_at(client):
+    quest = client.get("/api/state").json()["quest"]
+    r = submit(client, quest["id"], "yesterday-ish")
+    assert r.status_code == 422
+
+
+def test_evidence_rejects_empty_file(client):
+    quest = client.get("/api/state").json()["quest"]
+    r = submit(client, quest["id"], quest["issued_at"], blob=b"")
+    assert r.status_code == 422
+
+
+def test_evidence_rejects_too_many_files(client, monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main, "MAX_FILES", 1)
+    quest = client.get("/api/state").json()["quest"]
+    blob = tiny_jpeg()
+    r = client.post(
+        "/api/evidence",
+        data={"quest_id": str(quest["id"]), "captured_at": quest["issued_at"]},
+        files=[("files", ("a.jpg", blob, "image/jpeg")), ("files", ("b.jpg", blob, "image/jpeg"))],
+    )
+    assert r.status_code == 413
+
+
+def test_evidence_rejects_oversized_file(client, monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 100)
+    quest = client.get("/api/state").json()["quest"]
+    r = submit(client, quest["id"], quest["issued_at"])
+    assert r.status_code == 413
+
+
+def _concurrently(*requests):
+    """Fire ASGI requests at the app together; return responses in order."""
+    import asyncio
+
+    import httpx
+
+    from app.main import app
+
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as ac:
+            return await asyncio.gather(*(r(ac) for r in requests))
+
+    return asyncio.run(go())
+
+
+def test_slow_narration_does_not_block_other_requests(client, monkeypatch):
+    # narrate() can wait minutes on a hung Ollama; it used to run on the
+    # event loop, freezing /api/health and every page load meanwhile.
+    import time
+
+    import app.judge as judge
+
+    quest = client.get("/api/state").json()["quest"]
+    done = []
+
+    def slow_narrate(*_a, **_k):
+        time.sleep(1.0)
+        return ("slow line", "canned")
+
+    monkeypatch.setattr(judge, "narrate", slow_narrate)
+
+    async def post(ac):
+        r = await ac.post(
+            "/api/evidence",
+            data={"quest_id": str(quest["id"]), "captured_at": quest["issued_at"]},
+            files=[("files", ("p.jpg", tiny_jpeg(), "image/jpeg"))],
+        )
+        done.append("evidence")
+        return r
+
+    async def health(ac):
+        import asyncio
+
+        await asyncio.sleep(0.2)  # let the submit start first
+        r = await ac.get("/api/health")
+        done.append("health")
+        return r
+
+    ev, h = _concurrently(post, health)
+    assert ev.status_code == 200 and h.status_code == 200
+    assert done == ["health", "evidence"]
+
+
+def test_concurrent_double_submit_judges_once(client):
+    quest = client.get("/api/state").json()["quest"]
+
+    def post(ac):
+        return ac.post(
+            "/api/evidence",
+            data={"quest_id": str(quest["id"]), "captured_at": quest["issued_at"]},
+            files=[("files", ("p.jpg", tiny_jpeg(), "image/jpeg"))],
+        )
+
+    codes = sorted(r.status_code for r in _concurrently(post, post))
+    assert codes == [200, 409]
+    stats = client.get("/api/stats").json()
+    assert stats["judged"] == 1

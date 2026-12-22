@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import app.ollama_client
 from app.ollama_client import chat_json, mock_mode
@@ -32,7 +32,6 @@ SYSTEM_PROMPT = (
 )
 
 
-
 def _as_aware(ts: str) -> datetime:
     """Parse an ISO-8601 stamp into a timezone-aware datetime.
 
@@ -44,6 +43,12 @@ def _as_aware(ts: str) -> datetime:
         # Naive stamps come from the server's local clock.
         dt = dt.astimezone()
     return dt
+
+
+def _deadline(issued_at: str, deadline_hour: int) -> datetime:
+    """Last moment a quest is accepted: HH:59:59 local on the day it was issued."""
+    issued = _as_aware(issued_at).astimezone()
+    return issued.replace(hour=deadline_hour, minute=59, second=59, microsecond=0)
 
 
 def vision_enabled() -> bool:
@@ -98,7 +103,7 @@ def rules_verdict(
     if any(_as_aware(meta["captured_at"]) < _as_aware(issued_at)
            for meta in evidence_meta):
         return {"passed": False, "reason": "stale capture"}
-    if now.hour > deadline_hour:
+    if _as_aware(now.isoformat()) > _deadline(issued_at, deadline_hour):
         return {"passed": False, "reason": "deadline exceeded"}
     if any(meta["size"] < 3000 for meta in evidence_meta):
         return {"passed": False, "reason": "evidence too small to be sincere"}
@@ -116,7 +121,6 @@ def narrate(quest: dict, evidence_meta: list[dict], passed: bool) -> tuple[str, 
     if mock_mode():
         return _canned(passed)
     expected = "PASS" if passed else "PENALTY"
-    system = SYSTEM_PROMPT
     user = (
         f'Quest: {quest.get("title", "")}. Verdict is {expected}. '
         f"Evidence count: {len(evidence_meta)}. "
@@ -124,7 +128,7 @@ def narrate(quest: dict, evidence_meta: list[dict], passed: bool) -> tuple[str, 
         'Output JSON: {"verdict": "PASS" or "PENALTY", "line": string}'
     )
     try:
-        result = chat_json(app.ollama_client.DEFAULT_MODEL, system, user)
+        result = chat_json(app.ollama_client.DEFAULT_MODEL, SYSTEM_PROMPT, user)
     except Exception:
         return _canned(passed)
     if not isinstance(result, dict):

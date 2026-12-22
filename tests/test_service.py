@@ -1,6 +1,6 @@
 import io
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from PIL import Image
@@ -32,6 +32,12 @@ def tiny_jpeg(size=(120, 120)) -> bytes:
     return buf.getvalue()
 
 
+def submit(conn, quest_id, files, captured_ats):
+    """Submit as if an hour after the newest capture, on the quest's own day."""
+    now = max(datetime.fromisoformat(c) for c in captured_ats) + timedelta(hours=1)
+    return service.submit_evidence(conn, quest_id, files, captured_ats, now=now)
+
+
 def insert_quest(conn, day, *, target_count=1, xp_reward=40, deadline_hour=23):
     """Deterministic quest row inserted directly, bypassing template picking."""
     conn.execute(
@@ -58,7 +64,7 @@ def insert_quest(conn, day, *, target_count=1, xp_reward=40, deadline_hour=23):
 def test_submit_pass_flow(conn):
     day = "2026-11-05"
     quest_id = insert_quest(conn, day)
-    payload = service.submit_evidence(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
+    payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is True
     assert set(payload) == {
         "passed", "line", "model_used", "xp_delta", "rank_before", "rank_after",
@@ -82,7 +88,7 @@ def test_submit_pass_flow(conn):
 def test_submit_fail_flow(conn):
     day = "2026-11-05"
     quest_id = insert_quest(conn, day, target_count=3)
-    payload = service.submit_evidence(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
+    payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is False
     st = service.load_state(conn)
     assert st.xp == 0  # floor
@@ -97,14 +103,14 @@ def test_double_submit_raises(conn):
     day = "2026-11-05"
     quest_id = insert_quest(conn, day)
     cap = f"{day}T09:00:00"
-    service.submit_evidence(conn, quest_id, [tiny_jpeg()], [cap])
+    submit(conn, quest_id, [tiny_jpeg()], [cap])
     with pytest.raises(service.ServiceError, match="already adjudicated"):
-        service.submit_evidence(conn, quest_id, [tiny_jpeg()], [cap])
+        submit(conn, quest_id, [tiny_jpeg()], [cap])
 
 
 def test_submit_unknown_quest_raises(conn):
     with pytest.raises(service.ServiceError, match="quest not found"):
-        service.submit_evidence(conn, 999, [tiny_jpeg()], ["2026-11-05T09:00:00"])
+        submit(conn, 999, [tiny_jpeg()], ["2026-11-05T09:00:00"])
 
 
 def test_yesterday_ignored_demotes(conn):
@@ -179,9 +185,9 @@ def test_get_or_issue_today_idempotent(conn):
 def test_get_log_newest_first(conn):
     d1, d2 = "2026-11-04", "2026-11-05"
     q1 = insert_quest(conn, d1)
-    service.submit_evidence(conn, q1, [tiny_jpeg()], [f"{d1}T09:00:00"])
+    submit(conn, q1, [tiny_jpeg()], [f"{d1}T09:00:00"])
     q2 = insert_quest(conn, d2)
-    service.submit_evidence(conn, q2, [tiny_jpeg()], [f"{d2}T09:00:00"])
+    submit(conn, q2, [tiny_jpeg()], [f"{d2}T09:00:00"])
     entries = service.get_log(conn)
     assert len(entries) == 2
     assert entries[0]["quest_day"] == d2
@@ -206,7 +212,7 @@ def test_gate_downgrades_rules_pass_to_fail(conn, monkeypatch):
     monkeypatch.setattr(vision, "get_scorer", lambda: (lambda text, imgs: [0.01]))
     monkeypatch.setattr(service.judge, "narrate", lambda q, m, p: ("line", "fake-model"))
 
-    payload = service.submit_evidence(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
+    payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is False
     row = conn.execute("SELECT passed FROM verdicts WHERE quest_id = ?", (quest_id,)).fetchone()
     assert row["passed"] == 0
@@ -229,7 +235,7 @@ def test_gate_not_consulted_when_rules_fail(conn, monkeypatch):
     monkeypatch.setattr(service.judge, "vision_enabled", lambda: True)
     monkeypatch.setattr(vision, "get_scorer", lambda: spy)
 
-    payload = service.submit_evidence(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
+    payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is False
     assert called["n"] == 0  # gate never reached
 
@@ -238,7 +244,7 @@ def test_existing_pass_flow_unchanged_with_gate_default(conn):
     # Fixture sets GRASS_MOCK=1, so vision_enabled() is False -> gate skipped.
     day = "2026-11-05"
     quest_id = insert_quest(conn, day, target_count=1)
-    payload = service.submit_evidence(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
+    payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is True
 
 
@@ -251,5 +257,15 @@ def test_gate_survives_scorer_load_failure(conn, monkeypatch):
     monkeypatch.setattr(service.judge, "narrate", lambda q, m, p: ("line", "fake-model"))
     day = "2026-11-05"
     quest_id = insert_quest(conn, day, target_count=1)
-    payload = service.submit_evidence(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
+    payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is True  # degraded to v1 behavior
+
+
+def test_submit_rejects_mismatched_capture_stamps(conn):
+    # zip() used to silently drop photos that had no matching captured_at,
+    # judging a smaller batch than was uploaded.
+    day = "2026-11-05"
+    quest_id = insert_quest(conn, day, target_count=1)
+    with pytest.raises(ValueError):
+        submit(conn, quest_id, [tiny_jpeg(), tiny_jpeg()], [f"{day}T09:00:00"])
+    assert conn.execute("SELECT COUNT(*) FROM verdicts").fetchone()[0] == 0

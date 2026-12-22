@@ -201,3 +201,20 @@ def test_gate_passes_when_no_images(monkeypatch):
     passed, reason = judge.vision_gate({"objective": "a pebble"}, [], _mk_scorer([]))
     assert passed is True
     assert reason == "accepted"
+
+
+def test_rules_fail_next_day_before_deadline_hour():
+    # Submitting yesterday's quest at 09:00 today used to pass because only
+    # the hour (9 <= 20) was compared, never the date.
+    verdict = judge.rules_verdict(
+        META_OK, 3, ISSUED_AT, 20, now=datetime(2026, 10, 12, 9, 0)
+    )
+    assert verdict["passed"] is False
+    assert "deadline" in verdict["reason"]
+
+
+def test_rules_pass_within_deadline_hour():
+    verdict = judge.rules_verdict(
+        META_OK, 3, ISSUED_AT, 20, now=datetime(2026, 10, 11, 20, 59)
+    )
+    assert verdict["passed"] is True

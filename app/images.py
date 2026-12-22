@@ -1,4 +1,4 @@
-"""Imports the io module. This module provides tools for handling I/O streams. It makes stream operations available within this file."""
+"""Re-encode uploaded photos as bounded-size JPEGs before they are stored and judged."""
 import io
 
 from PIL import Image
