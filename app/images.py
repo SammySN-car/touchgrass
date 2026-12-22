@@ -1,3 +1,4 @@
+"""Imports the io module. This module provides tools for handling I/O streams. It makes stream operations available within this file."""
 import io
 
 from PIL import Image
