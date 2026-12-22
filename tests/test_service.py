@@ -259,3 +259,13 @@ def test_gate_survives_scorer_load_failure(conn, monkeypatch):
     quest_id = insert_quest(conn, day, target_count=1)
     payload = submit(conn, quest_id, [tiny_jpeg()], [f"{day}T09:00:00"])
     assert payload["passed"] is True  # degraded to v1 behavior
+
+
+def test_submit_rejects_mismatched_capture_stamps(conn):
+    # zip() used to silently drop photos that had no matching captured_at,
+    # judging a smaller batch than was uploaded.
+    day = "2026-11-05"
+    quest_id = insert_quest(conn, day, target_count=1)
+    with pytest.raises(ValueError):
+        submit(conn, quest_id, [tiny_jpeg(), tiny_jpeg()], [f"{day}T09:00:00"])
+    assert conn.execute("SELECT COUNT(*) FROM verdicts").fetchone()[0] == 0

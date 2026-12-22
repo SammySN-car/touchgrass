@@ -10,7 +10,7 @@ import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from app import db, state, quests, judge, images
+from app import state, quests, judge, images
 
 log = logging.getLogger(__name__)
 
@@ -132,7 +132,7 @@ def submit_evidence(
         EVIDENCE_DIR.mkdir(exist_ok=True)
         meta: list[dict] = []
         jpgs: list[bytes] = []
-        for i, (blob, cap) in enumerate(zip(files, captured_ats)):
+        for i, (blob, cap) in enumerate(zip(files, captured_ats, strict=True)):
             jpg = images.compress_jpeg(blob)
             path = EVIDENCE_DIR / f"{quest_id:04d}_{i:02d}.jpg"
             path.write_bytes(jpg)
