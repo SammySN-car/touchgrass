@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
 from typing import Callable
 
 from PIL import Image
@@ -18,6 +19,9 @@ MODEL_ID = "openai/clip-vit-base-patch32"
 _Scorer = Callable[[str, list[bytes]], list[float]]
 
 _SCORER_CACHE: dict = {}
+# The startup warm-up thread and the first vision-gated submit can both reach
+# get_scorer() before the ~600MB load finishes; without this they load twice.
+_LOAD_LOCK = threading.Lock()
 # Permanent failure sentinel for this process: once a load fails, every later
 # get_scorer() returns None instantly instead of re-paying from_pretrained's
 # network retries on each submission (worst case stays == v1). Tradeoff:
@@ -83,6 +87,11 @@ def get_scorer() -> _Scorer | None:
     available. Load failures are memoized for the process lifetime (see
     ``_LOAD_FAILED``) so an offline Hub cannot re-stall every submission.
     """
+    with _LOAD_LOCK:
+        return _get_or_load()
+
+
+def _get_or_load() -> _Scorer | None:
     if "scorer" in _SCORER_CACHE:
         cached = _SCORER_CACHE["scorer"]
         return None if cached is _LOAD_FAILED else cached
