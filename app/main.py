@@ -10,18 +10,21 @@ the service/judge contract; errors map ServiceError -> 409, ValueError -> 422.
 """
 from __future__ import annotations
 
+import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db, ollama_client, service, state
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+MAX_FILES = int(os.environ.get("GRASS_MAX_FILES", "20"))
+MAX_UPLOAD_BYTES = int(float(os.environ.get("GRASS_MAX_UPLOAD_MB", "25")) * 1024 * 1024)
 
 
 async def get_conn():
@@ -90,7 +93,20 @@ async def post_evidence(
     files: list[UploadFile] = File(...),
     conn=Depends(get_conn),
 ):
-    blobs = [await f.read() for f in files]
+    if len(files) > MAX_FILES:
+        raise HTTPException(status_code=413, detail=f"at most {MAX_FILES} files per submission")
+    try:
+        datetime.fromisoformat(captured_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="captured_at must be ISO-8601") from None
+    blobs = []
+    for f in files:
+        blob = await f.read(MAX_UPLOAD_BYTES + 1)
+        if len(blob) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="file too large")
+        if not blob:
+            raise HTTPException(status_code=422, detail="empty file")
+        blobs.append(blob)
     captured_ats = [captured_at] * len(blobs)  # v1: one client stamp per batch
     try:
         return service.submit_evidence(conn, quest_id, blobs, captured_ats)
@@ -101,8 +117,31 @@ async def post_evidence(
 
 
 @app.get("/api/log")
-async def read_log(conn=Depends(get_conn)):
-    return {"entries": service.get_log(conn)}
+async def read_log(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    passed: bool | None = None,
+    conn=Depends(get_conn),
+):
+    return {
+        "entries": service.get_log(conn, limit=limit, offset=offset, passed=passed),
+        "total": service.count_log(conn, passed=passed),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@app.get("/api/stats")
+async def read_stats(conn=Depends(get_conn)):
+    return service.get_stats(conn)
+
+
+@app.get("/api/quests/{quest_id}")
+async def read_quest(quest_id: int, conn=Depends(get_conn)):
+    try:
+        return service.get_quest(conn, quest_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
 
 
 @app.get("/api/health")
