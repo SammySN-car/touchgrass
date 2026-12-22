@@ -38,7 +38,16 @@ Open `http://<your-laptop-ip>:8000` on your phone (same Wi-Fi).
 
 To try it without Ollama, set `GRASS_MOCK=1` (scripted quests and verdicts) and `GRASS_VISION=off`.
 
-Tests: `pip install pytest httpx` then `python -m pytest tests`.
+Tests and lint:
+
+```
+pip install -r requirements-dev.txt
+python -m pytest        # backend (Ollama and CLIP are mocked)
+ruff check .
+node --test tests/js/*.test.js   # frontend upload-outcome logic
+```
+
+CI (`.github/workflows/ci.yml`) runs the same on every push and pull request.
 
 ## API
 
@@ -51,6 +60,9 @@ Tests: `pip install pytest httpx` then `python -m pytest tests`.
 
 Upload limits: `GRASS_MAX_FILES` (default 20 per submission) and
 `GRASS_MAX_UPLOAD_MB` (default 25 per file); over the limit returns 413.
+The page treats any 4xx other than 409 as final: the buffered photos are
+dropped and the reason is shown so you can capture again. A quest closes at
+the end of its deadline hour on the day it was issued.
 
 ## License
 
